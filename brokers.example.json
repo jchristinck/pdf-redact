@@ -1,0 +1,14 @@
+{
+  "Example Broker": {
+    "strong": ["example broker gmbh", "examplebroker\\.example", "EXAMDEFF"],
+    "weak": ["example broker"]
+  },
+  "Sample Bank": {
+    "strong": ["sample bank ag", "SAMPDEFF"],
+    "weak": ["(?-i:\\bSAMPLE\\b)"]
+  },
+  "Custody Bank": {
+    "strong": ["custody bank ag"],
+    "fallback": true
+  }
+}

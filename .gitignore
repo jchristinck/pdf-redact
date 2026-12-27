@@ -1,0 +1,16 @@
+# Personal: PDFs, word list, own brokers, results
+*.pdf
+/Input/
+/Output/
+/settings.private.json*
+/brokers.json
+/errors.log
+# Half-written files, may contain the above
+*.tmp
+
+.env
+.venv/
+__pycache__/
+.pytest_cache/
+.claude/
+CLAUDE.local.md

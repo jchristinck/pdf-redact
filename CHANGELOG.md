@@ -1,0 +1,24 @@
+# Changelog
+
+The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), the
+version numbers follow [Semantic Versioning](https://semver.org/).
+
+## [Unreleased]
+
+## [0.1.0] - 2026-12-27
+
+### Added
+
+- Window with a searchable document list, a large preview of the redacted result with
+  zoom, and the details and word lists beside it. Nothing is redacted unasked.
+- Categories in the word list for details that statements usually contain, each with
+  any number of entries.
+- General words in German and English in the public `settings.json`, own words in the private
+  `settings.private.json`.
+- Removal of the words from text, pictures and hidden places of the PDF, with a
+  check of the finished file.
+- Detection of broker, kind of statement, ISINs and date for the file name. The brokers
+  come from the user's own `brokers.json`.
+- List of words that are removed together with the value beside or below them.
+- `errors.log` for unexpected errors, without any content of the statements.
+- Work on PDFs in a second process, so that the window keeps reacting.
