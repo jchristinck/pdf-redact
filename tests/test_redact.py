@@ -605,6 +605,21 @@ def test_titles(text, kind):
     assert found.kind == kind and "kind" not in found.doubts
 
 
+@pytest.mark.parametrize(("text", "kind"), [
+    ("Sparplan Nr. 5", "Sparplan"), ("Ihr Spar-\nplan", "Sparplan"),
+    ("Sparplan Nr. 5 Dividendengutschrift", "Dividende"),
+    ("Informationen über Sparpläne", "Sonstiges"), ("Zinsen und Verkauf", "Sonstiges"),
+])
+def test_savings_plan_far_down_is_recognised_with_a_doubt(text, kind):
+    found = detect("Angaben zum Depot. " * 100 + text, BROKERS)
+    assert found.kind == kind and "kind" in found.doubts
+
+
+def test_divided_word_at_the_top_is_recognised():
+    found = detect("Abrechnung Spar-\nplan Nr. 5", BROKERS)
+    assert found.kind == "Sparplan" and "kind" not in found.doubts
+
+
 def test_isin_needs_a_country():
     assert not valid_isin("QX000SAMPL08") and not valid_isin("QQ0000000000")
 

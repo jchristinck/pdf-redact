@@ -5,6 +5,11 @@ version numbers follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- A savings plan is also recognised if the word "Sparplan" only appears further down in the
+  statement or is divided at the end of a line. Further down, it is marked for checking.
+
 ## [0.1.0] - 2026-12-27
 
 ### Added

@@ -97,7 +97,7 @@ WORDS: list[tuple[str, str]] = [
                         r"|spin-?off|bezugsrecht|umtausch"),
     ("Steuerkorrektur", r"steuerliche optimierung|steuerausgleich"),
     ("Depotauszug", r"depotbestand"),
-    ("Sparplan", r"sparplan"),
+    ("Sparplan", r"spar(?:- ?)?plan"),  # also divided at the end of a line
     ("Verkauf", r"\bverkauf\b"),
     ("Kauf", r"\bkauf\b"),
 ]
@@ -218,7 +218,9 @@ def find_kind(text: str) -> tuple[str, bool]:
         # The first word may as well be a part of the name of a security.
         return kind, not {name for _start, name in words} - {kind} - USUAL.get(kind, set())
     if not titles:
-        titles = places(TITLES, text)
+        # "Sparplan" is the only single word that is telling enough further down.
+        titles = (places(TITLES, text)
+                  or places([rule for rule in WORDS if rule[0] == "Sparplan"], text))
         return (titles[0][1], False) if titles else (OTHER, False)
     start, kind = min(titles, key=lambda place: place[0])
     storno = [at for at, name in words if name == "Storno"]
