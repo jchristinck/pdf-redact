@@ -9,6 +9,13 @@ version numbers follow [Semantic Versioning](https://semver.org/).
 
 - Documents are selected with one click: a check mark above the list for all or none, and
   a button for the new and changed ones, instead of the "Select" menu.
+- In a table, the values in all columns behind a word are removed, also if they look
+  different. Results of earlier versions are marked as out of date.
+
+### Fixed
+
+- The value is also found behind entries of several words that stand in two lines or far
+  apart in the statement.
 
 ## [0.1.1] - 2026-12-30
 

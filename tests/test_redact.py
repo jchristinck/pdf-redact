@@ -1084,6 +1084,72 @@ def test_mask_without_colours(tmp_path, whole_page):
     assert "Mustermann" not in text_of(clean(tmp_path / "b.pdf", "Mustermann")[0])
 
 
+def in_row(*texts, y=200, step=100):
+    return [(50 + step * n, y, text) for n, text in enumerate(texts)]
+
+
+@pytest.mark.parametrize("label", [
+    [(50, 200, "Interne Kennung")], [(50, 200, "Interne"), (105, 200, "Kennung")],
+    [(50, 200, "Interne"), (50, 212, "Kennung")], [(56, 200, "Interne"), (50, 212, "Kennung:")],
+])
+@pytest.mark.parametrize("values", [
+    [(200, 200, "1234567")], [(200, 206, "1234567")], [(200, 212, "1234567")],
+    [(50, 226, "1234567")], [(200, 200, "1234567"), (300, 200, "AB-12"), (400, 200, "99/1234")],
+    [(200, 200, "1234567"), (200, 212, "7654321")],
+])
+def test_words_of_two_words_in_cells_and_lines(tmp_path, label, values):
+    if len({y for _x, y, _text in (*label, *values)}) > 1 and label[-1][1] == 200 \
+            and values[0][0] == 200 and values[0][1] > 200:
+        return  # the value stands beside the second line of the word, which is not there
+    source = columns(tmp_path, *label, *values, (50, 300, "Kurs 99,10"))
+    data, hits, notes = engine.clean_pdf(source, engine.build_terms([], [], ["Interne Kennung"]))
+    text = text_of(data)
+    assert not [part for _x, _y, part in values if part in text]
+    assert "Kennung" not in text and "Kurs 99,10" in text and not notes
+    assert hits["Interne Kennung"] == 1
+
+
+def test_two_words_of_the_list_in_a_row(tmp_path):
+    source = columns(tmp_path, *in_row("Interne Kennung", "1234567"))
+    data, _hits, notes = engine.clean_pdf(source, engine.build_terms([], [], ["Interne", "Kennung"]))
+    assert "1234567" not in text_of(data) and not notes
+
+
+@pytest.mark.parametrize(("pieces", "gone", "stays"), [
+    (in_row("Kennung", "1234567", "12345", "AB 99"), ["12345", "AB", "99"], []),
+    (in_row("Kennung 1234567", "", "AB-12", "99/1234"), ["AB-12", "99/1234"], []),
+    (in_row("Kennung", "1234567", "02.01.2026", "99,10 EUR", "5 Stück", "7654321"), ["7654321"],
+     ["02.01.2026", "99,10 EUR", "5 Stück"]),
+    (in_row("Kennung", "01.02.1980", "03.04.1985", "05.06.1990"), ["1980", "1985", "1990"], []),
+    (in_row("Kennung", "1.234,00", "EUR 99,10", "495,50 EUR"), ["1.234", "99,10", "495,50"], []),
+    (in_row("Kennung", "1234567", "-", "7654321"), ["7654321"], []),
+    (in_row("Kennung", "1234567", "Kunde", "7654321"), [], ["Kunde", "7654321"]),
+    (in_row("Kennung", "1234567", "Kunde", ": 7654321"), [], ["Kunde", "7654321"]),
+    (in_row("Kennung", "1234567", "WKN 123456", "XX000SAMPL08"), [], ["WKN 123456"]),
+    (in_row("Kennung", "1234567", "XX000SAMPL08", "7654321"), ["7654321"], ["XX000SAMPL08"]),
+    (in_row("Kennung:", "1234567", "Muster", "7654321"), ["7654321"], ["Muster"]),
+    (in_row("Kennung:", "Anna A", "Bernd B", "Clara C"), ["Anna", "Bernd", "Clara"], []),
+    (in_row("Kennung:", "Anna A", "Ort: Musterstadt"), ["Anna"], ["Ort: Musterstadt"]),
+    ([*in_row("Kennung: Anna A"), (300, 200, "Wertpapierabrechnung")], ["Anna"],
+     ["Wertpapierabrechnung"]),
+    ([*in_row("Kennung", "1234567", "AB-12", "99/1"), *in_row("Kurs", "99,10", "98,10", y=214),
+      *in_row("Stück", "10001", "10002", "10003", y=228)], ["AB-12", "99/1"],
+     ["99,10", "98,10", "10001", "10002", "10003"]),
+    # More lines of the same word, in every column
+    ([*in_row("Kennung", "1234567", "2234567"), (150, 214, "1234568"), (250, 214, "2234568")],
+     ["1234568", "2234568"], []),
+    # A heading for the whole line below it, or for its own column only
+    ([(50, 200, "Kennung"), *in_row("1234567", "7654321", y=214)], ["7654321"], []),
+    ([*in_row("Kennung", "Kurs"), *in_row("1234567", "7654321", y=214)], [], ["7654321"]),
+])
+def test_values_in_every_column(tmp_path, pieces, gone, stays):
+    source = columns(tmp_path, *(piece for piece in pieces if piece[2]))
+    data, _hits, notes = engine.clean_pdf(source, engine.build_terms([], [], ["Kennung"]))
+    text = text_of(data)
+    assert not [word for word in ("Kennung", "1234567", *gone) if word in text]
+    assert not [word for word in stays if word not in text] and not notes
+
+
 HEAD_ROW = [(50, 200, "Datum"), (200, 200, "Vorgangsnummer"), (350, 200, "Kurs")]
 
 

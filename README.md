@@ -47,8 +47,8 @@ of the document and the word lists on the right.
    titles have a list of their own, where they can be switched off.
    The first list is for words whose value changes from statement to statement, such as
    "Vorgangsnummer". "Nummer", "Nummern" and "Nr." count as the same. The word is removed
-   together with the value beside or below it, also with several values in a list or a
-   column. A number with five or more characters is then removed in the whole document.
+   together with the value beside or below it, also with several values in a list, a column
+   or the columns of a table. It may consist of several words, also in two lines. A number with five or more characters is then removed in the whole document.
 3. Click a document. The preview shows the redacted result, or the original. Ctrl and the
    mouse wheel zoom; hold the mouse button to move the page. "Document" lists the words
    that were found and not found.

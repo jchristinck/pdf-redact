@@ -48,6 +48,9 @@ CODE = re.compile(rf"(?<!\S)(?:[A-Z]{{1,5}} )?[^\s,;:]*\d(?:[^\s,;]|,\d)*"
 # Between several values of a word.
 JOINT = re.compile(r"(?:\s*(?:[,;+&/|\u2010-\u2015-]|\b(?:und|u\.|sowie|oder|bis|and|or|to)(?!\w)))+\s*",
                    re.IGNORECASE)
+# "WKN 123456" is another word with its value, "AB 1234" is not.
+PREFIX = re.compile(r"[A-Z]{3,5} ")
+CURRENCY = re.compile(r"(?:EUR|USD|CHF|GBP|€) ?")
 YEAR = re.compile(r"(?:19|20)\d\d")
 ISIN = re.compile(r"[A-Z]{2}[A-Z0-9]{9}\d")
 # Any other value, up to the next word with a colon.
@@ -66,7 +69,7 @@ ACTUAL_TEXT = re.compile(
 
 # Goes up with every change to what is removed: results of an earlier version are then
 # marked as out of date.
-VERSION = 1
+VERSION = 2
 
 
 class NotSafe(Exception):
@@ -350,6 +353,7 @@ class Grid:
         self.rows = page_cells(glyphs)
         self.texts = [["".join(" " if i is None else glyphs[i].char for i in cell) for cell in row]
                       for row in self.rows]
+        self.boxes: dict[Spot, Box] = {}  # of whole cells, which are needed often
 
     def text(self, spot: Spot) -> str:
         return self.texts[spot.row][spot.column][spot.start : spot.end]
@@ -358,8 +362,17 @@ class Grid:
         cell = self.rows[spot.row][spot.column][spot.start : spot.end]
         return {index for index in cell if index is not None}
 
-    def box(self, spot: Spot) -> Box:
-        inside = [self.glyphs[index].bbox for index in self.places(spot)]
+    def cell(self, row: int, column: int) -> Spot:
+        return Spot(row, column, 0, len(self.texts[row][column]))
+
+    def cell_box(self, row: int, column: int) -> Box:
+        cell = self.cell(row, column)
+        if cell not in self.boxes:
+            self.boxes[cell] = self.box(cell)
+        return self.boxes[cell]
+
+    def box(self, *spots: Spot) -> Box:
+        inside = [self.glyphs[index].bbox for spot in spots for index in self.places(spot)]
         return (min(b[0] for b in inside), min(b[1] for b in inside),
                 max(b[2] for b in inside), max(b[3] for b in inside))
 
@@ -408,25 +421,32 @@ def values_behind(glyphs: list[Glyph], terms: list[Term]) -> Values:
     if not labels:
         return found
     grid = Grid(glyphs)
+
+    def add(term: Term, parts: list[Spot], options: list[Option]) -> None:
+        key = term.label, grid.rows[parts[0].row][parts[0].column][parts[0].start]
+        for option in options:
+            spots, unsure = all_values(grid, parts, option)
+            if option.number and is_number(grid.text(option.spot)):
+                found.numbers |= {grid.text(spot).strip(" .,;:()-/") for spot in spots}
+            found.unsure |= {(term.label, code) for code in unsure}
+            found.places.setdefault(key, set()).update(*map(grid.places, (*parts, *spots)))
+
     for row, texts in enumerate(grid.texts):
         for column, text in enumerate(texts):
-            exact = set()
-            for term, start, end in matches(text, labels):
-                if not term.value:
-                    continue
-                exact.add((start, end))
+            hits = [(term, start, end) for term, start, end in matches(text, labels) if term.value]
+            exact = {(start, end) for _term, start, end in hits}
+            for term, start, end in hits:
                 label = Spot(row, column, start, end + 1)
-                key = term.label, grid.rows[row][column][start]
-                first, number, below = first_value(grid, label)
-                if first is None:
+                option = first_value(grid, [label])
+                while option is None and (joined := next(
+                        (b + 1 for a, b in sorted(exact)
+                         if a == BEFORE_VALUE.match(text, label.end).end()), None)):
+                    label = label._replace(end=joined)  # two words of the list in a row
+                    option = first_value(grid, [label])
+                if option:
+                    add(term, [label], [option])
+                else:
                     found.unsure |= {(term.label, code) for code in numbers_after(grid, label)}
-                    continue
-                spots, unsure = [first], set()
-                if number and is_number(grid.text(first)):
-                    spots, unsure = all_values(grid, label, first, below)
-                    found.numbers |= {grid.text(spot).strip(" .,;:()-/") for spot in spots}
-                    found.unsure |= {(term.label, code) for code in unsure}
-                found.places.setdefault(key, set()).update(*map(grid.places, spots))
             for _term, start, end in text_places(text, labels):
                 while start and text[start - 1].isalnum():
                     start -= 1
@@ -434,53 +454,126 @@ def values_behind(glyphs: list[Glyph], terms: list[Term]) -> Values:
                     end += 1
                 inside = any(start <= a and b <= end for a, b in exact)
                 if not inside and not any(char.isspace() for char in text[start : end + 1]):
-                    first, number, _below = first_value(grid, Spot(row, column, start, end + 1))
-                    if first and number and telling(grid.text(first)):
-                        found.longer.add((text[start : end + 1], grid.text(first)))
+                    option = first_value(grid, [Spot(row, column, start, end + 1)])
+                    if option and option.number and telling(grid.text(option.spot)):
+                        found.longer.add((text[start : end + 1], grid.text(option.spot)))
+    for term, parts in split_labels(grid, labels):
+        if options := values_of_parts(grid, parts):
+            add(term, parts, options)
     return found
 
 
-def first_value(grid: Grid, label: Spot) -> tuple[Spot | None, bool, bool]:
-    """(the value, whether it is a number, whether it stands below the word)"""
-    row, column = label.row, label.column
-    texts, text = grid.texts[row], grid.texts[row][column]
-    gap = BEFORE_VALUE.match(text, label.end)
+def split_labels(grid: Grid, labels: list[Term]) -> Iterator[tuple[Term, list[Spot]]]:
+    """Words such as "Internal number" whose parts stand in different cells or lines"""
+    chains = [[grid.cell(row, column) for column in range(len(texts))]
+              for row, texts in enumerate(grid.texts)]
+    for row, texts in enumerate(grid.texts):
+        for column in range(len(texts)) if not grid.turned(row) else ():
+            chain = [grid.cell(row, column)]
+            while len(chain) < 4 and (below := cell_below(grid, chain[-1])):
+                chain.append(below)
+            chains.append(chain)
+    for chain in chains:
+        if len(chain) < 2:
+            continue
+        starts = list(itertools.accumulate((cell.end + 1 for cell in chain), initial=0))
+        text = "\n".join(map(grid.text, chain))
+        for term, start, end in matches(text, labels):
+            parts = [cell._replace(start=max(0, start - at), end=min(cell.end, end + 1 - at))
+                     for at, cell in zip(starts, chain) if start < at + cell.end and end >= at]
+            # The chain of the next line finds those that start further down.
+            if term.value and len(parts) > 1 and (
+                    parts[0].row == parts[1].row or parts[0][:2] == chain[0][:2]):
+                yield term, parts
+
+
+def cell_below(grid: Grid, cell: Spot) -> Spot | None:
+    """The next line of the same cell of a table"""
+    left, top, right, bottom = grid.cell_box(cell.row, cell.column)
+    for row in range(cell.row + 1, len(grid.rows)):
+        if grid.turned(row) or grid.start_of(row)[1] - top > (bottom - top) * 1.8:
+            break
+        for column in range(len(grid.rows[row])):
+            other = grid.cell_box(row, column)
+            shared = min(right, other[2]) - max(left, other[0])
+            if shared > min(right - left, other[2] - other[0]) * 0.5:
+                return grid.cell(row, column)
+    return None
+
+
+class Option(NamedTuple):
+    """What may be the value of a word"""
+
+    spot: Spot
+    number: bool
+    below: bool  # the word is a heading above it
+    colon: bool
+
+
+def values_of_parts(grid: Grid, parts: list[Spot]) -> list[Option]:
+    """The first value of each line, because the value may stand beside any of them"""
+    last = first_value(grid, parts)
+    if last and not last.below and last.spot.column == parts[-1].column:
+        return [last]
+    right = grid.box(*parts)[2]
+    found = []
+    for row in range(parts[0].row, parts[-1].row):
+        beside = next((column for column in range(len(grid.rows[row]))
+                       if grid.cell_box(row, column)[0] >= right), None)
+        if beside is not None and (option := value_at(
+                grid, row, beside, 0, bool(last and last.colon and not last.below))):
+            found.append(option)
+    if last and not (last.below and found):
+        found.append(last)
+    return found
+
+
+def value_at(grid: Grid, row: int, column: int, at: int, colon: bool) -> Option | None:
+    text = grid.texts[row][column]
+    gap = BEFORE_VALUE.match(text, at)
+    colon = colon or bool(gap["colon"])
+    # Cut off, because the value may follow the colon without a space.
+    if code := CODE.match(text[gap.end() :]):
+        return Option(Spot(row, column, gap.end(), gap.end() + code.end()), True, False, colon)
+    if colon and (free := FREE.match(text, gap.end())):
+        return Option(Spot(row, column, *free.span()), False, False, colon)
+    return None
+
+
+def first_value(grid: Grid, parts: list[Spot]) -> Option | None:
+    """parts: where the word stands, more than one if it is spread over cells or lines"""
+    row, column, _start, end = parts[-1]
+    text = grid.texts[row][column]
+    gap = BEFORE_VALUE.match(text, end)
     colon, rest = bool(gap["colon"]), text[gap.end() :]
-    options: list[tuple[Spot, bool, bool]] = []
-
-    def look(where: int, at: int) -> None:
-        # Cut off, because the value may follow the colon without a space.
-        if code := CODE.match(texts[where][at:]):
-            options.append((Spot(row, where, at, at + code.end()), True, False))
-        elif colon and (free := FREE.match(texts[where], at)):
-            options.append((Spot(row, where, *free.span()), False, False))
-
+    beside = None
     if rest.strip():
-        look(column, gap.end())
-    elif column + 1 < len(texts):
-        skipped = BEFORE_VALUE.match(texts[column + 1])
-        colon = colon or bool(skipped["colon"])
-        look(column + 1, skipped.end())
+        beside = value_at(grid, row, column, end, False)
+    elif column + 1 < len(grid.texts[row]):
+        colon = colon or bool(BEFORE_VALUE.match(grid.texts[row][column + 1])["colon"])
+        beside = value_at(grid, row, column + 1, 0, colon)
+    options = [beside] if beside else []
     heading = not re.search(r"(?<!\S)[a-zäöüß]", rest)
-    if not (options and (colon or rest.strip())) and heading and not grid.turned(row):
-        left, top, right, bottom = grid.box(label)
+    if not (beside and (colon or rest.strip())) and heading and not grid.turned(row):
+        left, _top, right, _bottom = grid.box(*parts)
+        _left, top, _right, bottom = grid.box(parts[-1])
         for below in range(row + 1, len(grid.rows)):
             if grid.turned(below) or grid.start_of(below)[1] - top > (bottom - top) * 2.5:
                 break
             before = len(options)
             for other, words in enumerate(grid.texts[below]):
-                spots = [(spot, True, True) for spot in grid.codes(below, other)]
+                spots = [Option(spot, True, True, colon) for spot in grid.codes(below, other)]
                 if colon and not spots and ":" not in words:
-                    spots = [(Spot(below, other, 0, len(words)), False, True)]
+                    spots = [Option(grid.cell(below, other), False, True, colon)]
                 for option in spots:
-                    area = grid.box(option[0])
+                    area = grid.box(option.spot)
                     if area[0] < right and area[2] > left:
                         options.append(option)
             if len(options) > before:
                 break
     # A date or an amount rather belongs to another heading.
-    return min(options, default=(None, False, False),
-               key=lambda option: DAY_OR_AMOUNT.fullmatch(grid.text(option[0])) is not None)
+    return min(options, default=None,
+               key=lambda option: DAY_OR_AMOUNT.fullmatch(grid.text(option.spot)) is not None)
 
 
 def numbers_after(grid: Grid, label: Spot) -> set[str]:
@@ -490,23 +583,32 @@ def numbers_after(grid: Grid, label: Spot) -> set[str]:
     return {code for text in rest for code in CODE.findall(text) if telling(code)}
 
 
-def all_values(
-    grid: Grid, label: Spot, first: Spot, below: bool
-) -> tuple[list[Spot], set[str]]:
-    """(the first value and those that follow it in a list or a column, numbers that
-    may belong to them)"""
+def all_values(grid: Grid, parts: list[Spot], option: Option) -> tuple[list[Spot], set[str]]:
+    """(the first value and those that follow it in a list, a row or a column, numbers
+    that may belong to them)"""
+    first, below = option.spot, option.below
+    beside = [] if below else rest_of_row(grid, parts, option)
+    if not (option.number and is_number(grid.text(first))):
+        return [first, *beside], set()
     spots, unfinished, unsure = listed(grid, first)
-    kind, texts = shape(grid.text(first)), grid.texts[first.row]
-    if not below:
-        for column in range(first.column + 1, len(texts)):
-            if shape(texts[column]) != kind:
-                break
-            spots.append(Spot(first.row, column, 0, len(texts[column])))
+    if below and len(grid.rows[parts[-1].row]) == 1:  # no other heading for these numbers
+        for spot in rest_of_row(grid, parts, option):
+            if shape(grid.text(spot)) == shape(grid.text(first)):
+                beside.append(spot)
+            elif telling(grid.text(spot)):
+                unsure.add(grid.text(spot))
+    spots += beside
     if grid.turned(first.row):
         return spots, unsure
-    left, _top, right, bottom = grid.box(first)
-    height, border = bottom - grid.box(first)[1], grid.box(label)[2]
-    direct = True  # nothing else in this column since the last value
+    kinds = {shape(grid.text(spot)) for spot in (first, *beside)}
+    columns = [grid.box(spot) for spot in (first, *beside)]
+
+    def in_column(area: Box) -> bool:
+        return any(area[0] < right and area[2] > left for left, _t, right, _b in columns)
+
+    bottom, border = columns[0][3], grid.box(*parts)[2]
+    height = bottom - columns[0][1]
+    direct = True  # nothing else in these columns since the last value
     for row in range(first.row + 1, len(grid.rows)):
         if grid.turned(row):
             break
@@ -515,30 +617,68 @@ def all_values(
         # Beside a word, only lines without a word of their own go on with its values.
         if not (unfinished and near) and not below and line[0] < border:
             break
-        taken = other = False
+        taken = other = goes_on_again = False
+        lowest = bottom
         for column, words in enumerate(grid.texts[row]):
-            place = grid.box(Spot(row, column, 0, len(words)))
-            other |= place[0] < right and place[2] > left
+            other |= in_column(grid.cell_box(row, column))
             for spot in grid.codes(row, column):
                 code, area = grid.text(spot), grid.box(spot)
                 goes_on = unfinished and near and column == 0 and spot.start == 0
-                if not is_number(code) or not (goes_on or area[0] < right and area[2] > left):
+                if not is_number(code) or not (goes_on or in_column(area)):
                     continue
-                same = shape(code) == kind
+                same = shape(code) in kinds
                 whole = len(code) == len(words.strip())
                 if goes_on or near and (same or whole and direct):
-                    more, unfinished, doubts = listed(grid, spot)
+                    more, open_end, doubts = listed(grid, spot)
                     spots += more
                     unsure |= doubts
-                    taken, bottom = True, area[3]
+                    goes_on_again |= open_end
+                    taken, lowest = True, max(lowest, area[3])
                     break
-                if telling(code) and (same and len(kind) >= 5 or near and direct):
+                if telling(code) and (same and any(len(kind) >= 5 for kind in kinds)
+                                      or near and direct):
                     unsure.add(code)
-            if taken:
+            if taken and len(columns) == 1:
                 break
+        bottom = lowest
         direct = taken or direct and not other
-        unfinished = unfinished and taken
+        unfinished = goes_on_again
     return spots, unsure
+
+
+def rest_of_row(grid: Grid, parts: list[Spot], option: Option) -> list[Spot]:
+    """The values in the cells to the right: a word may have one in every column."""
+    first, texts = option.spot, grid.texts[option.spot.row]
+    value, spots = grid.text(first), []
+    if not option.number:
+        # Names in columns, "Advisor: | A | B", but not what stands right of a whole line
+        if first.end < len(texts[first.column].rstrip()) or first[:2] == parts[-1][:2]:
+            return []
+        for column in range(first.column + 1, len(texts)):
+            if ":" in texts[column]:
+                break
+            if not DAY_OR_AMOUNT.search(texts[column]) and not ISIN.search(texts[column]):
+                spots.append(grid.cell(first.row, column))
+        return spots
+    plain = is_number(value)
+    for column in range(first.column + 1, len(texts)):
+        words = texts[column]
+        if re.match(r"\s*[:=]", words):
+            break  # the value of another word
+        start = currency.end() if (currency := CURRENCY.match(words)) else 0
+        codes = [Spot(first.row, column, start + code.start(), start + code.end())
+                 for code in CODE.finditer(words[start:])]
+        others = re.sub(UNIT, "", CODE.sub("", words[start:]))
+        if codes and not fold(others) and (not PREFIX.match(words[start:]) or PREFIX.match(value)):
+            for spot in codes:
+                code = grid.text(spot)
+                amount = start or re.match(UNIT, words[spot.end :])
+                if is_number(code) and not (plain and amount) or not plain and (
+                        ISIN.search(value) is not None) == (ISIN.search(code) is not None):
+                    spots.append(spot)
+        elif fold(words) and (":" in words or not option.colon):
+            break  # another word
+    return spots
 
 
 def listed(grid: Grid, first: Spot) -> tuple[list[Spot], bool, set[str]]:
