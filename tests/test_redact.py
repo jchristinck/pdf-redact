@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import re
 from pathlib import Path
 
 import pymupdf
@@ -1442,3 +1443,88 @@ def test_error_log_leaves_out_names_without_marks(tmp_path):
         assert "Mustermann" not in errorlog.describe(error)
     else:
         raise AssertionError
+
+
+# Two tables side by side: rows "Kennung" and "Kurs" on the left, "Kunde" and "Ort" on the right
+TABLES = [(50, 200, "Kennung"), (160, 200, "Muster A"), (240, 200, "99,10"),
+          (50, 214, "Kurs"), (160, 214, "1,00"), (240, 214, "2,00"),
+          (330, 200, "Kunde"), (450, 200, "Beispiel"), (330, 214, "Ort"), (450, 214, "Musterstadt")]
+LEFT, RIGHT = ["Kennung", "Muster A", "99,10"], ["Kunde", "Beispiel"]
+BELOW = ["Kurs", "1,00", "2,00", "Ort", "Musterstadt"]
+
+
+@pytest.mark.parametrize(("rows", "pieces", "gone", "stays"), [
+    ({"Kennung": 0}, TABLES, LEFT + RIGHT, BELOW),
+    ({"Kennung": 0.4}, TABLES, LEFT, RIGHT + BELOW),
+    ({"Kunde": 0}, TABLES, RIGHT, LEFT + BELOW),
+    ({"kennung": 0.4, "KUNDE": 0}, TABLES, LEFT + RIGHT, BELOW),
+    # Whatever stands in the columns, also in several lines
+    ({"Kennung": 0}, [*in_row("Kennung", "5 Stück", "02.01.2026", "XX000SAMPL08"),
+                      *in_row("Kurs", "1,00", y=214)],
+     ["Kennung", "Stück", "2026", "SAMPL"], ["Kurs", "1,00"]),
+    ({"Kennung": 0}, [*in_row("Kennung", "Anna"), (150, 212, "Musterweg 1"), (150, 224, "Musterort"),
+                      *in_row("Kurs", "1,00", y=236)], ["Anna", "Musterweg", "Musterort"], ["Kurs", "1,00"]),
+    ({"Interne Kennung": 0}, [(50, 200, "Interne"), (50, 212, "Kennung"), (200, 206, "Anna"),
+                              *in_row("Kurs", "1,00", y=226)], ["Interne", "Kennung", "Anna"], ["Kurs", "1,00"]),
+    # In one cell, and texts that only contain the word
+    ({"Kennung": 0}, [(50, 200, "Kennung: Anna"), (50, 230, "Kennung 77"), (50, 260, "Kennung finden Sie oben"),
+                      (50, 290, "Ihre Kennung: 5"), (50, 320, "Kennungen: 6")],
+     ["Anna", "77"], ["Kennung finden Sie oben", "Ihre Kennung: 5", "Kennungen: 6"]),
+    # A longer number of the row is removed everywhere, a short one is not.
+    ({"Kennung": 0}, [*in_row("Kennung", "1234567", "12"), (50, 300, "Seite 12 zu 1234567")],
+     ["1234567"], ["Seite 12 zu"]),
+])
+def test_rows_of_tables(tmp_path, rows, pieces, gone, stays):
+    data, hits, notes = engine.clean_pdf(columns(tmp_path, *pieces), engine.build_terms([], rows=rows))
+    text = text_of(data)
+    assert not [word for word in gone if re.search(rf"(?m)^{re.escape(word)}$", text)]
+    assert not [word for word in stays if word not in text]
+    assert not notes and set(rows) <= set(hits)
+
+
+def test_row_that_is_still_there_is_noticed(tmp_path):
+    data = columns(tmp_path, *TABLES).read_bytes()
+    assert engine.leftovers(data, engine.build_terms([], rows={"Kennung": 0.4})) == ["Kennung"]
+    assert engine.leftovers(data, engine.build_terms([], rows={"Muster": 0, "Unbekannt": 0})) == ["Muster"]
+
+
+SPLIT = [(50, 200, "Interne"), (50, 212, "Kennung")]
+
+
+@pytest.mark.parametrize(("pieces", "area", "found"), [
+    (TABLES, (45, 190, 290, 203), [("Kennung", 0.36)]),
+    (TABLES, (45, 190, 290, 216), [("Kennung", 0.36), ("Kurs", 0.35)]),
+    (TABLES, (230, 204, 290, 217), [("Kurs", 0.35)]),  # only the last value
+    (TABLES, (325, 190, 500, 203), [("Kunde", 0)]),
+    (TABLES, (45, 190, 560, 203), [("Kennung", 0)]),
+    (TABLES, (45, 190, 80, 203), [("Kennung", 0)]),
+    ([*SPLIT, (200, 200, "Anna")], (45, 190, 290, 216), [("Interne Kennung", 0)]),
+    ([*SPLIT, (200, 206, "Anna")], (45, 190, 290, 216), [("Interne Kennung", 0)]),
+    ([*SPLIT, (200, 206, "Anna"), (400, 206, "Kunde")], (45, 190, 290, 216),
+     [("Interne Kennung", 0.29)]),
+    ([(50, 200, "Kennung Nr. 4711 AB")], (45, 190, 290, 216), [("Kennung Nr.", 0)]),
+    ([(50, 200, "Kennung: Anna")], (45, 190, 290, 216), [("Kennung", 0)]),
+    ([(50, 200, "02.01.2026")], (45, 190, 290, 216), []),
+    (TABLES, (45, 400, 290, 416), []),
+])
+def test_marked_rows(tmp_path, pieces, area, found):
+    with pymupdf.open(columns(tmp_path, *pieces)) as doc:
+        marked = engine.rows_at(doc[0], pymupdf.Rect(area))
+    assert [label for label, _width in marked] == [label for label, _width in found]
+    assert [width for _label, width in marked] == pytest.approx([w for _l, w in found], abs=0.02)
+
+
+def test_rows_are_saved(tmp_path):
+    store = Store(tmp_path)
+    before = store.fingerprint()
+    store.rows, store.row_widths = ["Kennung", "Kurs"], {"Kennung": 0.4, "Kunde": 0.5}
+    store.save()
+    again = Store(tmp_path)
+    assert again.row_terms() == {"Kennung": 0.4, "Kurs": 0} and "Kunde" not in again.row_widths
+    assert before != again.fingerprint() == store.fingerprint()
+    again.row_widths["Kennung"] = 0.5
+    assert again.fingerprint() != store.fingerprint()
+    for wrong in ('{"a": "x"}', '{"a": 2}', '{"a": true}', "[]"):
+        store.file.write_text(f'{{"row_widths": {wrong}}}')
+        with pytest.raises(ValueError, match="row_widths"):
+            Store(tmp_path)

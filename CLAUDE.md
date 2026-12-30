@@ -7,7 +7,7 @@ statements. `README.md` describes structure and use.
 
 - Everything in this project is in English: documentation, code comments, user
   interface, commit messages and branch names. Exceptions: the search patterns
-  for German statements, the German entries in `settings.json`, the two fixed lists of
+  for German statements, the German entries in `settings.json`, the three fixed lists of
   words in the window and the kinds that become part of the file name (`Kauf`,
   `Sparplan`, ...).
 - Never commit real statements, names or account numbers. Tests create their own

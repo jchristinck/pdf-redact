@@ -108,6 +108,17 @@ def read_document(path: Path, password: str, brokers: list[Broker]) -> tuple[str
         return digest, detect("\n".join(page.get_text(sort=True) for page in doc), brokers)
 
 
+def rows_at(path: Path, password: str, number: int,
+            area: tuple[float, float, float, float]) -> list[tuple[str, float]]:
+    """area: the marked part of the page, as shares of its width and height"""
+    with engine.open_pdf(path, password) as doc:
+        engine.strip_hidden_places(doc)  # as before the redaction
+        page = doc[number]
+        size = page.rect
+        return engine.rows_at(page, pymupdf.Rect(
+            area[0] * size.width, area[1] * size.height, area[2] * size.width, area[3] * size.height))
+
+
 def picture(page: pymupdf.Page, dpi: int, largest: int) -> Picture:
     longer = max(page.rect.width, page.rect.height, 1)
     pix = page.get_pixmap(dpi=max(1, min(dpi, int(72 * largest / longer))), alpha=False)

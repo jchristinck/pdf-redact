@@ -73,6 +73,7 @@ CATEGORY, WORD = Qt.ItemDataRole.UserRole, Qt.ItemDataRole.UserRole + 1
 OTHER_WORDS = "Other words / Weitere Wörter"
 # Not a category of the store, which has a list of its own for these.
 WITH_VALUE = "Words with the value behind them / Wörter mit dem Wert dahinter"
+ROWS = "Rows of tables, by their first column / Tabellenzeilen, nach der ersten Spalte"
 # Other versions move text under the black bars, see requirements.txt.
 PYMUPDF = "1.28.2"
 NO_DOCUMENT = "Choose a document on the left to see its preview."
@@ -243,7 +244,8 @@ class Window(QMainWindow):
         splitter.addWidget(self.build_side())
         for number, (share, width) in enumerate(((0, 340), (1, 800), (0, 360))):
             splitter.setStretchFactor(number, share)
-            splitter.widget(number).setMinimumWidth(min(width, 280))
+            if number != 1:  # the preview needs room for its buttons
+                splitter.widget(number).setMinimumWidth(min(width, 280))
         splitter.setSizes([340, 800, 360])
 
         page = QWidget()
@@ -257,7 +259,7 @@ class Window(QMainWindow):
         QShortcut(QKeySequence.StandardKey.Refresh, self, self.reload)
         # Nothing of this may change while files are being written.
         self.fixed_in_a_run = [self.words_tab, self.general_tab, self.form, self.reload_button,
-                               self.selection, self.password_button,
+                               self.selection, self.password_button, self.mark_button,
                                *self.folder_labels.values()]
         self.show_folders()
         self.reload()
@@ -349,10 +351,19 @@ class Window(QMainWindow):
             views.addButton(button)
             row.addWidget(button)
         self.original_button.toggled.connect(self.load_preview)
-        row.addSpacing(16)
+        row.addSpacing(8)
 
         self.viewer = PageArea()
         self.viewer.setFrameShape(QFrame.Shape.NoFrame)
+        self.mark_button = QPushButton("Mark rows", checkable=True)
+        self.mark_button.setToolTip(
+            "Draw a frame around rows of a table that should be removed from every document.\n"
+            "Start at the first column and stop behind the last value that belongs to it.")
+        self.mark_button.toggled.connect(self.viewer.set_marking)
+        self.viewer.marked.connect(self.read_mark)
+        self.mark_button.setMinimumWidth(80)
+        row.addWidget(self.mark_button)
+        row.addSpacing(8)
         self.viewer.blurred.connect(self.sharpen)
         self.fit_button = QPushButton("100 %")
         self.viewer.zoomed.connect(lambda percent: self.fit_button.setText(f"{percent} %"))
@@ -463,7 +474,9 @@ class Window(QMainWindow):
             "of joint holders, children or earlier addresses. Double-click a word to change it. "
             "Delete removes a word or hides an empty category.\n\n"
             "In the first list, enter words such as “Vorgangsnummer”: they are removed together "
-            "with the value beside or below them.\n\n"
+            "with the value beside or below them. The second list is for rows of tables: every "
+            "row that starts with the text is removed with all its columns. “Mark rows” above "
+            "the preview adds them, and also remembers how far you have marked.\n\n"
             "Enter first and last name separately, otherwise “Herr Mustermann” stays. Case, "
             "spaces, ä/ae and Nr./Nummer do not matter. German IBANs are always removed."
         )
@@ -773,10 +786,10 @@ class Window(QMainWindow):
     def fill_term_list(self) -> None:
         position = self.term_list.verticalScrollBar().value()
         self.term_list.clear()
-        labels = [WITH_VALUE] + ([""] if self.store.other else []) + self.store.categories()
+        labels = [WITH_VALUE, ROWS] + ([""] if self.store.other else []) + self.store.categories()
         for label in labels:
-            words = (self.store.with_value if label == WITH_VALUE
-                     else self.store.lists.get(label, []) if label else self.store.other)
+            words = self.words_of(label) if label in ("", WITH_VALUE, ROWS) else (
+                self.store.lists.get(label, []))
             title = label or OTHER_WORDS
             head = QTreeWidgetItem([title if words else f"{title} …"])
             head.setToolTip(0, title)
@@ -792,6 +805,11 @@ class Window(QMainWindow):
                 item = QTreeWidgetItem(head, [word])
                 item.setData(0, CATEGORY, label)
                 item.setData(0, WORD, word)
+                if label == ROWS:
+                    width = self.store.row_widths.get(word)
+                    item.setToolTip(0, f"{word}\nremoved up to " + (
+                        f"{width:.0%} of the page width to the right" if width
+                        else "the end of the line"))
             self.term_list.addTopLevelItem(head)
         self.term_list.expandAll()
         self.unhide.setVisible(bool(self.store.hidden))
@@ -816,6 +834,8 @@ class Window(QMainWindow):
     def words_of(self, label: str) -> list[str]:
         if label == WITH_VALUE:
             return self.store.with_value
+        if label == ROWS:
+            return self.store.rows
         return self.store.lists.setdefault(label, []) if label else self.store.other
 
     def edit_item(self, item: QTreeWidgetItem | None, _column: int = 0) -> None:
@@ -860,6 +880,8 @@ class Window(QMainWindow):
             self.summary.setText(f"Not changed: “{new}” is already in the list.")
             return
         words[words.index(old)] = new
+        if label == ROWS and old in self.store.row_widths:
+            self.store.row_widths[new] = self.store.row_widths.pop(old)
         self.terms_changed()
 
     def remove_terms(self) -> None:
@@ -871,7 +893,7 @@ class Window(QMainWindow):
                 self.words_of(label).remove(word)
         changed = any(word is not None for _label, word in selected)
         for label, word in selected:
-            if word is None and label not in ("", WITH_VALUE) and not changed:
+            if word is None and label not in ("", WITH_VALUE, ROWS) and not changed:
                 if self.store.lists.get(label):
                     self.summary.setText("Not deleted: select the words of the category instead.")
                 else:
@@ -893,7 +915,7 @@ class Window(QMainWindow):
 
     def terms(self) -> list[engine.Term]:
         return engine.build_terms(self.store.terms, self.store.active_general(),
-                                  self.store.with_value)
+                                  self.store.with_value, self.store.row_terms())
 
     def terms_changed(self) -> None:
         try:
@@ -905,6 +927,45 @@ class Window(QMainWindow):
                     self.show_written(doc)
                     self.model.refresh(doc)
             self.preview_timer.start()
+
+    # Marking rows in the preview
+
+    def read_mark(self, page: int, area: tuple[float, float, float, float]) -> None:
+        doc = self.preview_doc
+        if doc is None or self.pending:
+            return
+        self.summary.setText("Reading the marked rows …")
+
+        def done(rows, error) -> None:
+            self.summary.setText("")
+            if self.pending or self.closing:
+                return
+            if error or not rows:
+                self.summary.setText(message(error) if error else
+                                     "No row found there. It needs a text in its first column.")
+            else:
+                self.add_rows(rows)
+
+        self.worker.run(lambda: self.worker.in_helper(
+            work.rows_at, doc.path, doc.password, page, area), done, urgent=True)
+
+    def add_rows(self, rows: list[tuple[str, float]]) -> None:
+        text, ok = QInputDialog.getMultiLineText(
+            self, "Remove rows", "From every document, remove the rows that start with this text, "
+            "whatever stands behind it.\nOne per line:", "\n".join(label for label, _width in rows))
+        if not ok:
+            return
+        lines = [line.strip() for line in text.splitlines()]
+        widths = dict(rows)
+        if len(lines) == len(rows):  # a corrected text still belongs to its row
+            widths |= {line: width for line, (_label, width) in zip(lines, rows)}
+        for line in filter(engine.usable, lines):
+            known = next(
+                (word for word in self.store.rows if word.casefold() == line.casefold()), None)
+            if known is None:
+                self.store.rows.append(line)
+            self.store.row_widths[known or line] = widths.get(line, 0)
+        self.terms_changed()
 
     # Preview
 
@@ -952,7 +1013,7 @@ class Window(QMainWindow):
         lines = [f"Please look at it: {'; '.join(notes)}"] if notes else []
         if not original:
             shown = [f"{label} ({number}×)" for label, number in hits.items()]
-            words = dict.fromkeys((*self.store.terms, *self.store.with_value))
+            words = dict.fromkeys((*self.store.terms, *self.store.with_value, *self.store.rows))
             missing = [word for word in words if word not in hits]
             lines.append("Removed: " + (", ".join(shown) or "nothing"))
             if missing:
@@ -989,7 +1050,7 @@ class Window(QMainWindow):
             return
         self.commit_all()
         chosen = [doc for doc in self.model.docs if doc.checked and doc.digest]
-        if not self.store.terms and not self.store.with_value:
+        if not (self.store.terms or self.store.with_value or self.store.rows):
             QMessageBox.information(self, "Word list", "Your own word list is still empty.")
             return
         if not chosen:

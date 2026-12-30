@@ -49,6 +49,10 @@ class Store:
         self.other: list[str] = []
         # Words such as "Order number": the value behind them is removed as well.
         self.with_value: list[str] = []
+        # First columns of tables, whose rows are removed, and how far they go as a share
+        # of the page width. Without an entry, up to the end of the line.
+        self.rows: list[str] = []
+        self.row_widths: dict[str, float] = {}
         # Suggestions that are not shown.
         self.hidden: list[str] = []
         # Checksum of an original -> its result, so that a second run replaces
@@ -66,14 +70,19 @@ class Store:
         lists = entry(data, "lists", {}, self.file)
         self.lists = {label: words_in(lists, label, self.file) for label in lists}
         self.with_value = words_in(data, "with_value", self.file)
+        self.rows = words_in(data, "rows", self.file)
+        self.row_widths = entry(data, "row_widths", {}, self.file)
+        if not all(type(width) in (int, float) and 0 <= width <= 1
+                   for width in self.row_widths.values()):
+            raise ValueError(f"{self.file.name}: \"row_widths\" must contain numbers from 0 to 1")
         self.hidden = words_in(data, "hidden", self.file)
         self.general_off = words_in(data, "general_off", self.file)
         self.take_over(entry(data, "suggested", {}, self.file))
         self.written = {digest: read_result(value, self.file)
                         for digest, value in entry(data, "written", {}, self.file).items()}
 
-        known = {"input", "output", "terms", "lists", "with_value", "hidden", "general_off",
-                 "suggested", "written"}
+        known = {"input", "output", "terms", "lists", "with_value", "rows", "row_widths",
+                 "hidden", "general_off", "suggested", "written"}
         # Of a newer version, for example.
         self.unknown = {key: value for key, value in data.items() if key not in known}
 
@@ -107,11 +116,17 @@ class Store:
             "terms": self.other,
             "lists": self.lists,
             "with_value": self.with_value,
+            "rows": self.rows,
+            "row_widths": {word: width for word, width in self.row_widths.items()
+                           if width and word in self.rows},
             "hidden": self.hidden,
             "general_off": self.general_off,
             "written": {digest: asdict(result) for digest, result in self.written.items()},
         }
         replace_file(self.file, json.dumps(data, ensure_ascii=False, indent=2).encode("utf-8"))
+
+    def row_terms(self) -> dict[str, float]:
+        return {word: self.row_widths.get(word, 0) for word in self.rows}
 
     def active_general(self) -> list[str]:
         """The general words that are switched on and not among the own words."""
@@ -124,6 +139,8 @@ class Store:
         words = [sorted(self.terms), sorted(self.active_general())]
         if self.with_value:  # results from before this list existed stay valid
             words.append(sorted(self.with_value))
+        if self.rows:
+            words.append(["rows", *map(list, sorted(self.row_terms().items()))])
         return hashlib.sha256(json.dumps(words).encode()).hexdigest()
 
     def categories(self) -> list[str]:

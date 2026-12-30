@@ -10,7 +10,7 @@ import itertools
 import re
 import unicodedata
 from collections.abc import Iterable, Iterator
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from functools import lru_cache
 from pathlib import Path
 from typing import NamedTuple
@@ -88,6 +88,10 @@ class Term:
     general: bool = False
     # Such as "Order number": the value that stands behind it is removed as well.
     value: bool = False
+    # The first column of a table: all of the row is removed, but only where it starts so.
+    row: bool = False
+    # How far the row goes, as a share of the width of the page; 0 is up to its end.
+    width: float = 0
 
 
 @lru_cache(maxsize=10000)
@@ -134,11 +138,13 @@ def usable(value: str) -> bool:
 
 
 def build_terms(values: Iterable[str], general: Iterable[str] = (),
-                with_value: Iterable[str] = ()) -> list[Term]:
+                with_value: Iterable[str] = (), rows: dict[str, float] | None = None) -> list[Term]:
     kinds = ((values, False, False), (general, True, False), (with_value, True, True))
     return [Term(word, text, is_general, has_value) for words, is_general, has_value in kinds
             for word in words for text in sorted(plurals(variants(word)) if has_value
-                                                 else variants(word))]
+                                                 else variants(word))
+            ] + [Term(label, text, True, row=True, width=width)
+                 for label, width in (rows or {}).items() for text in sorted(variants(label))]
 
 
 def plurals(texts: set[str]) -> set[str]:
@@ -463,6 +469,119 @@ def values_behind(glyphs: list[Glyph], terms: list[Term]) -> Values:
     return found
 
 
+def rows_of(glyphs: list[Glyph], terms: list[Term], page_width: float) -> Values:
+    """The rows of tables that start with one of the words, whatever stands in them"""
+    found = Values()
+    labels = [replace(term, row=False, value=True) for term in terms if term.row]
+    if not labels:
+        return found
+    grid = Grid(glyphs)
+    starts = [(term, [Spot(row, column, start, end + 1)])
+              for row, texts in enumerate(grid.texts) for column, text in enumerate(texts)
+              for term, start, end in matches(text, labels) if term.value]
+    for term, parts in (*starts, *split_labels(grid, labels)):
+        text, end = grid.texts[parts[-1].row][parts[-1].column], parts[-1].end
+        gap = BEFORE_VALUE.match(text, end)
+        rest = text[gap.end() :]
+        # "Kunde werden Sie ..." is a sentence and not the start of a row.
+        sentence = not gap["colon"] and re.match(r"[a-zäöüß]", rest) and not CODE.match(rest)
+        if sentence or fold(grid.texts[parts[0].row][parts[0].column][: parts[0].start]):
+            continue
+        cells = row_cells(grid, parts, term.width * page_width)
+        behind = [parts[-1]._replace(start=end, end=len(text)), *cells]
+        found.numbers |= {code[0].strip(" .,;:()-/") for spot in behind
+                          for code in CODE.finditer(grid.text(spot))}
+        key = term.label, grid.rows[parts[0].row][parts[0].column][parts[0].start]
+        whole = [grid.cell(part.row, part.column) for part in parts]
+        found.places.setdefault(key, set()).update(*map(grid.places, (*whole, *cells)))
+    return found
+
+
+def row_cells(grid: Grid, parts: list[Spot], width: float) -> list[Spot]:
+    """Everything to the right of the first column, also if it has several lines"""
+    if grid.turned(parts[0].row):
+        return []
+    left, top, right, bottom = grid.box(*parts)
+    own = {part[:2] for part in parts}
+    limit = left + width if width else float("inf")
+    found: list[Spot] = []
+    boxes: list[Box] = []
+    for row in range(len(grid.rows)):
+        if grid.turned(row):
+            break  # these come last
+        for column in range(len(grid.rows[row])):
+            box = grid.cell_box(row, column)
+            shared = min(bottom, box[3]) - max(top, box[1])
+            if ((row, column) not in own and right - 1 <= box[0] < limit
+                    and shared > min(bottom - top, box[3] - box[1]) * 0.3):
+                found.append(grid.cell(row, column))
+                boxes.append(box)
+    if not found:
+        return []
+    lowest, height = max(box[3] for box in boxes), boxes[0][3] - boxes[0][1]
+    for row in range(max(spot.row for spot in (*found, *parts)) + 1, len(grid.rows)):
+        if grid.turned(row) or grid.start_of(row)[1] - lowest > height * 0.5:
+            break
+        line = [(grid.cell(row, column), grid.cell_box(row, column))
+                for column in range(len(grid.rows[row]))]
+        if any(box[0] < right and box[2] > left for _cell, box in line):
+            break  # the next row of the table
+        more = [(cell, box) for cell, box in line if right - 1 <= box[0] < limit
+                and any(box[0] < other[2] and box[2] > other[0] for other in boxes)]
+        if not more:
+            break
+        found += [cell for cell, _box in more]
+        lowest = max(box[3] for _cell, box in more)
+    return found
+
+
+def rows_at(page: pymupdf.Page, area: pymupdf.Rect) -> list[tuple[str, float]]:
+    """(text of the first column, share of the page width up to which it was marked) for
+    the rows in this part of the page"""
+    page.remove_rotation()
+    grid = Grid(page_glyphs(page, flags=TEXT_FLAGS | pymupdf.TEXT_IGNORE_ACTUALTEXT))
+    found: list[tuple[str, float]] = []
+    last: Spot | None = None
+    for row in range(len(grid.rows)):
+        if grid.turned(row):
+            break
+        boxes = [grid.cell_box(row, column) for column in range(len(grid.rows[row]))]
+        marked = [column for column, box in enumerate(boxes)
+                  if min(box[2], area.x1) - max(box[0], area.x0) > 0
+                  and min(box[3], area.y1) - max(box[1], area.y0) > (box[3] - box[1]) * 0.4]
+        if not marked:
+            continue
+        # If only values are marked, the row starts with the next text on their left.
+        front = next((column for column in (*marked, *range(marked[0] - 1, -1, -1))
+                      if row_start(grid.texts[row][column])), None)
+        if front is None:
+            continue
+        label, cell = row_start(grid.texts[row][front]), grid.cell(row, front)
+        beside = last and grid.cell_box(last.row, last.column)
+        # The value may stand between the two lines of a text on its left.
+        if beside and not (beside[2] < boxes[front][0] and beside[3] - boxes[front][1]
+                           > (beside[3] - beside[1]) * 0.3):
+            beside = None
+        width = 0.0
+        if marked[-1] + 1 < len(boxes) and (beside or marked[-1] > front):
+            width = round((boxes[marked[-1]][2] - (beside or boxes[front])[0]) / page.rect.width, 3)
+        if beside:
+            found[-1] = found[-1][0], width
+            continue
+        if last and len(boxes) == 1 and cell_below(grid, last) == cell:
+            found[-1] = f"{found[-1][0]} {label}", found[-1][1]  # the second line of the text
+        else:
+            found.append((label, width))
+        last = cell
+    return found
+
+
+def row_start(text: str) -> str:
+    """The text of a first column without a value behind it, or nothing"""
+    label = re.match(r"\s*(.*?)\s*(?:[:=]|(?<!\S)\S*\d|$)", text)[1]
+    return label if len(re.findall(r"[^\W\d_]", label)) >= 2 else ""
+
+
 def split_labels(grid: Grid, labels: list[Term]) -> Iterator[tuple[Term, list[Spot]]]:
     """Words such as "Internal number" whose parts stand in different cells or lines"""
     chains = [[grid.cell(row, column) for column in range(len(texts))]
@@ -721,7 +840,7 @@ class Findings:
 
 def values_in(doc: pymupdf.Document, terms: list[Term]) -> Findings:
     labels = [term for term in terms if term.value]
-    if not labels:
+    if not labels and not any(term.row for term in terms):
         return Findings()
     names = {term.label for term in labels}
     values: set[str] = set()
@@ -735,7 +854,7 @@ def values_in(doc: pymupdf.Document, terms: list[Term]) -> Findings:
         present |= {label for label, _at in page_matches(glyphs, labels)} & names
         found = values_behind(glyphs, terms)
         complete |= {label for label, _at in found.places}
-        values |= found.numbers
+        values |= found.numbers | rows_of(glyphs, terms, page.rect.width).numbers
         longer |= found.longer
         for label, code in found.unsure:
             unsure.setdefault((label, page.number + 1), set()).add(code)
@@ -772,8 +891,8 @@ def text_places(text: str, terms: list[Term]) -> Iterator[tuple[Term, int, int]]
 
 
 def matches(text: str, terms: list[Term]) -> Iterator[tuple[Term, int, int]]:
-    """The places that have to be removed."""
-    for term, start, end in text_places(text, terms):
+    """The places that have to be removed. Rows need the page, see "rows_of"."""
+    for term, start, end in text_places(text, [term for term in terms if not term.row]):
         if term.general:
             # The value may follow without a space: "Vorgangsnummer1234567"
             until = re.match(r"\d*", text[end + 1 :]).end() if term.value else 0
@@ -1036,8 +1155,9 @@ def redact(
         for _round in range(5):
             glyphs = page_glyphs(page, flags=TEXT_FLAGS | pymupdf.TEXT_IGNORE_ACTUALTEXT)
             places = page_matches(glyphs, terms)
-            for key, value in values_behind(glyphs, terms).places.items():
-                places.setdefault(key, set()).update(value)
+            for found in (values_behind(glyphs, terms), rows_of(glyphs, terms, page.rect.width)):
+                for key, value in found.places.items():
+                    places.setdefault(key, set()).update(value)
             gone = set().union(*places.values())
             hidden = areas(glyphs, gone)
             if not hidden:
@@ -1108,7 +1228,9 @@ def leftovers(data: bytes, terms: list[Term]) -> list[str]:
     with pymupdf.open(stream=data, filetype="pdf") as doc:
         for page in doc:
             for flags in (TEXT_FLAGS, TEXT_FLAGS | pymupdf.TEXT_IGNORE_ACTUALTEXT):
-                found |= {label for label, _at in page_matches(page_glyphs(page, flags=flags), terms)}
+                glyphs = page_glyphs(page, flags=flags)
+                found |= {label for label, _at in (
+                    *page_matches(glyphs, terms), *rows_of(glyphs, terms, page.rect.width).places)}
         pages = {xref for page in doc for xref in page.get_contents()}
         fonts = font_streams(doc)
         for xref in range(1, doc.xref_length()):

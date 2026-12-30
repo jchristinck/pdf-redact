@@ -5,6 +5,11 @@ version numbers follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- "Mark rows": rows of a table are marked in the preview and then removed from every
+  document. They are recognised by the text in their first column.
+
 ### Changed
 
 - Documents are selected with one click: a check mark above the list for all or none, and

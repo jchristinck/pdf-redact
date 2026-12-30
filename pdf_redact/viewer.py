@@ -39,11 +39,19 @@ class Canvas(QWidget):
             if place.intersects(QRectF(event.rect())):
                 painter.fillRect(place.adjusted(-1, -1, 1, 2), QColor(0, 0, 0, 60))
                 painter.drawImage(place, area.sharp.get(number, area.images[number]))
+        if area.start is not None:
+            color = self.palette().color(QPalette.ColorRole.Highlight)
+            painter.setPen(color)
+            color.setAlpha(50)
+            painter.setBrush(color)
+            painter.drawRect(QRectF(area.start, area.end).normalized())
 
 
 class PageArea(QScrollArea):
     zoomed = Signal(int)  # per cent
     blurred = Signal(object)  # dict: page -> dots per inch that would be sharp
+    # Page, and left, top, right and bottom as shares of its size
+    marked = Signal(int, object)
 
     def __init__(self) -> None:
         super().__init__()
@@ -53,6 +61,9 @@ class PageArea(QScrollArea):
         self.text = ""
         self.zoom = 1.0
         self.grip: QPoint | None = None
+        self.marking = False  # the mouse marks a part of the page instead of moving it
+        self.start: QPointF | None = None
+        self.end = QPointF()
         self.canvas = Canvas(self)
         self.setWidget(self.canvas)
         # Always there, otherwise the width would depend on the height and back.
@@ -66,6 +77,7 @@ class PageArea(QScrollArea):
                    place: tuple[float, float] = (0, 0)) -> None:
         """text: shown if there are no pages. place: what "place" returned earlier"""
         self.images, self.sharp, self.text = images, {}, text
+        self.start = None
         self.arrange()
         self.horizontalScrollBar().setValue(round(place[0] * self.canvas.width()))
         self.verticalScrollBar().setValue(round(place[1] * self.canvas.height()))
@@ -137,15 +149,50 @@ class PageArea(QScrollArea):
         else:
             super().wheelEvent(event)
 
-    # Moving the page with the mouse button held down
+    def set_marking(self, on: bool) -> None:
+        self.marking, self.start = on, None
+        self.show_cursor()
+        self.canvas.update()
+
+    def show_cursor(self) -> None:
+        if self.marking:
+            self.viewport().setCursor(Qt.CursorShape.CrossCursor)
+        else:
+            self.viewport().unsetCursor()
+
+    def spot(self, event) -> QPointF:
+        return QPointF(self.canvas.mapFromGlobal(event.globalPosition()))
+
+    def finish_mark(self) -> None:
+        area = QRectF(self.start, self.end).normalized()
+        self.start = None
+        self.canvas.update()
+        shared = [(place & area, number) for number, place in enumerate(self.places)]
+        part, number = max(shared, key=lambda item: item[0].height(), default=(QRectF(), 0))
+        if part.width() < 3 or part.height() < 3:
+            return  # a mere click
+        page = self.places[number]
+        self.marked.emit(number, (
+            (part.left() - page.left()) / page.width(), (part.top() - page.top()) / page.height(),
+            (part.right() - page.left()) / page.width(),
+            (part.bottom() - page.top()) / page.height()))
+
+    # With the mouse button held down: moving the page, or marking a part of it
 
     def mousePressEvent(self, event) -> None:
-        if event.button() == Qt.MouseButton.LeftButton and self.images:
+        if event.button() != Qt.MouseButton.LeftButton or not self.images:
+            return
+        if self.marking:
+            self.start = self.end = self.spot(event)
+        else:
             self.grip = event.globalPosition().toPoint()
             self.viewport().setCursor(Qt.CursorShape.ClosedHandCursor)
 
     def mouseMoveEvent(self, event) -> None:
-        if self.grip is not None:
+        if self.start is not None:
+            self.end = self.spot(event)
+            self.canvas.update()
+        elif self.grip is not None:
             now = event.globalPosition().toPoint()
             moved, self.grip = now - self.grip, now
             for bar, way in ((self.horizontalScrollBar(), moved.x()),
@@ -154,7 +201,9 @@ class PageArea(QScrollArea):
 
     def mouseReleaseEvent(self, _event) -> None:
         self.grip = None
-        self.viewport().unsetCursor()
+        if self.start is not None:
+            self.finish_mark()
+        self.show_cursor()
 
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)

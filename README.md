@@ -49,6 +49,10 @@ of the document and the word lists on the right.
    "Vorgangsnummer". "Nummer", "Nummern" and "Nr." count as the same. The word is removed
    together with the value beside or below it, also with several values in a list, a column
    or the columns of a table. It may consist of several words, also in two lines. A number with five or more characters is then removed in the whole document.
+   The second list is for rows of tables. Click "Mark rows" above the preview and draw a frame
+   from the first column to the last value. From then on, every row that starts with the
+   same text is removed with all its columns, whatever stands in them. The program also
+   remembers how far you have marked, so that a second table beside it stays.
 3. Click a document. The preview shows the redacted result, or the original. Ctrl and the
    mouse wheel zoom; hold the mouse button to move the page. "Document" lists the words
    that were found and not found.
@@ -94,6 +98,9 @@ loses its "Dr.".
 - The value behind a word is recognised by its place on the page. The status says so if
   none is found, or if more numbers near the word may belong to it. If the layout is
   unusual, the wrong text may be removed. Only the preview shows that.
+- A marked row is only recognised if its first column has the same text in the other
+  statement. How far it goes is measured on the page, so another layout may need a mark
+  of its own.
 - The length of a black bar hints at the length of the word below it.
 - Scans without a text layer are refused; there is no text recognition.
 - Files whose fonts do not say which letters they show are refused.

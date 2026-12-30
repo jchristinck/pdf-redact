@@ -252,7 +252,7 @@ def test_word_counts_even_if_it_cannot_be_saved(root, opened, monkeypatch):
     monkeypatch.setattr(window.store, "save", fail)
     with pytest.raises(PermissionError):
         window.add_term("Beispielname")
-    assert window.term_list.topLevelItem(1).child(2).text(0) == "Beispielname"
+    assert window.term_list.topLevelItem(2).child(2).text(0) == "Beispielname"
 
 
 def test_long_paths_do_not_widen_the_window(root, opened):
@@ -283,7 +283,7 @@ def test_changing_an_own_word(root, opened, monkeypatch):
 
     def change(row, value, ok=True):
         answers.append((value, ok))
-        window.term_list.itemDoubleClicked.emit(window.term_list.topLevelItem(1).child(row), 0)
+        window.term_list.itemDoubleClicked.emit(window.term_list.topLevelItem(2).child(row), 0)
         return Store(root).terms
 
     before = ["Max", "Mustermann", "Beispielnam"]
@@ -421,11 +421,11 @@ def test_hidden_categories_come_back(root, opened):
     (root / "settings.json").write_text('{"suggestions": ["City"]}')
     window = opened()
     assert window.unhide.isHidden()
-    window.term_list.topLevelItem(2).setSelected(True)
+    window.term_list.topLevelItem(3).setSelected(True)
     window.remove_terms()
-    assert not window.unhide.isHidden() and window.term_list.topLevelItemCount() == 2
+    assert not window.unhide.isHidden() and window.term_list.topLevelItemCount() == 3
     window.unhide.click()
-    assert window.unhide.isHidden() and window.term_list.topLevelItemCount() == 3
+    assert window.unhide.isHidden() and window.term_list.topLevelItemCount() == 4
     assert Store(root).hidden == []
 
 
@@ -1000,3 +1000,70 @@ def test_selecting_takes_one_click(root, opened):
         doc.todo = False
     window.show_counts()
     assert new.text() == "New and changed (0)" and not new.isEnabled()
+
+
+def test_marking_rows_in_the_preview(root, opened, monkeypatch):
+    doc = pymupdf.open()
+    page = doc.new_page()
+    for x, y, text in [(50, 60, "Wertpapierabrechnung: Kauf Example Broker GmbH"), (50, 100, "Kennung"),
+                       (200, 100, "Anna"), (300, 100, "Bernd"), (420, 100, "Kunde"), (500, 100, "Clara"),
+                       (50, 120, "Kurs"), (200, 120, "99,10")]:
+        page.insert_text((x, y), text, fontsize=10)
+    doc.save(root / "Input" / "a.pdf")
+    window = opened()
+    window.resize(1400, 800)
+    window.show()
+    wait(window)
+    answers, asked = [], []
+    window.store.other.clear()  # and nothing but rows
+    monkeypatch.setattr(QInputDialog, "getMultiLineText",
+                        lambda *args: asked.append(args[-1]) or answers.pop())
+    viewer = window.viewer
+
+    def drag(left, top, right, bottom):
+        place = viewer.places[0]
+        scale = place.width() / 595
+        ends = [viewer.canvas.mapTo(viewer.viewport(), QPoint(
+            round(place.left() + x * scale), round(place.top() + y * scale)))
+            for x, y in ((left, top), (right, bottom))]
+        for kind, at in ((QEvent.Type.MouseButtonPress, ends[0]), (QEvent.Type.MouseMove, ends[1]),
+                         (QEvent.Type.MouseButtonRelease, ends[1])):
+            QApplication.sendEvent(viewer.viewport(), QMouseEvent(
+                kind, QPointF(at), QPointF(viewer.viewport().mapToGlobal(at)),
+                Qt.MouseButton.LeftButton, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier))
+            if kind == QEvent.Type.MouseMove:
+                viewer.grab()  # draws the frame
+        end = time.monotonic() + 10
+        while window.summary.text().startswith("Reading") and time.monotonic() < end:
+            QApplication.processEvents()
+            time.sleep(0.01)
+        wait(window)
+
+    drag(45, 90, 340, 105)
+    assert not asked  # moves the page
+    window.mark_button.click()
+    assert viewer.viewport().cursor().shape() == Qt.CursorShape.CrossCursor
+    drag(45, 90, 46, 91)  # a mere click
+    drag(45, 400, 340, 420)
+    assert not asked and "No row found" in window.summary.text()
+    answers.append(("", False))
+    drag(45, 90, 340, 105)
+    assert asked == ["Kennung"] and not window.store.rows
+    answers.append(("Kennung\n", True))
+    drag(340, 105, 45, 90)  # also the other way round
+    assert window.store.rows == ["Kennung"] and 0.4 < window.store.row_widths["Kennung"] < 0.6
+    assert "Kennung (1×)" in window.preview_info.text()
+    # The same row again, in the redacted preview, now up to the end of the line
+    answers.append(("KENNUNG", True))
+    drag(45, 90, 560, 105)
+    assert window.store.rows == ["Kennung"] and not window.store.row_widths["Kennung"]
+    assert Store(root).row_terms() == {"Kennung": 0}
+    head = window.term_list.topLevelItem(1)
+    assert head.text(0) == app.ROWS and "end of the line" in head.child(0).toolTip(0)
+    window.store.row_widths["Kennung"] = 0.5
+    window.change_term(app.ROWS, "Kennung", "Kurs")
+    assert window.store.row_terms() == {"Kurs": 0.5}
+    window.mark_button.click()
+    assert viewer.viewport().cursor().shape() == Qt.CursorShape.ArrowCursor
+    redact(window)
+    assert "99,10" not in text_of(window.model.docs[0].written)
