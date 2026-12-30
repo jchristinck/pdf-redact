@@ -48,7 +48,8 @@ of the document and the word lists on the right.
    The first list is for words whose value changes from statement to statement, such as
    "Vorgangsnummer". "Nummer", "Nummern" and "Nr." count as the same. The word is removed
    together with the value beside or below it, also with several values in a list, a column
-   or the columns of a table. It may consist of several words, also in two lines. A number with five or more characters is then removed in the whole document.
+   or the columns of a table. It may consist of several words, also in two lines. A number
+   with five or more characters is then removed in the whole document.
    The second list is for rows of tables. Click "Mark rows" above the preview and draw a frame
    from the first column to the last value. From then on, every row that starts with the
    same text is removed with all its columns, whatever stands in them. The program also
