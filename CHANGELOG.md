@@ -5,6 +5,11 @@ version numbers follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+
+- Documents are selected with one click: a check mark above the list for all or none, and
+  a button for the new and changed ones, instead of the "Select" menu.
+
 ## [0.1.1] - 2026-12-30
 
 ### Fixed

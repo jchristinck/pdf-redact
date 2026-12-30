@@ -55,8 +55,9 @@ of the document and the word lists on the right.
 4. Correct broker, kind, ISIN or date under "Document" if the detection is wrong. If a
    field is marked for checking but right, click it and press Enter. Doubts that stay
    open are still shown after the file has been written.
-5. Check the documents, or use "Select", for example "New and changed". The search and the
-   list above the documents help to find those that are still to do or need a look.
+5. Check the documents. The check mark above the list selects all documents in the list or
+   none, "New and changed" only those that are still to do. The search and the filter above
+   narrow the list down, for example to the documents that need a look.
 6. The "Redact" button writes the results to the `Output` folder. The same button
    cancels; the document in progress is still finished.
 

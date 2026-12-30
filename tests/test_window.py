@@ -851,7 +851,7 @@ def test_nothing_changes_during_a_run(root, opened):
     window.check_all(True)
     window.start()
     fixed = (window.words_tab, window.general_tab, window.form, window.reload_button,
-             window.select_button, window.folder_labels["output"])
+             window.selection, window.folder_labels["output"])
     assert not any(widget.isEnabled() for widget in fixed) and not window.progress.isHidden()
     wait(window)
     assert all(widget.isEnabled() for widget in fixed) and window.progress.isHidden()
@@ -956,3 +956,47 @@ def test_closing_does_not_wait_forever(root, opened, monkeypatch):
     window.close()
     assert time.monotonic() - start < 5 and results == ["cancelled"]
     assert not (root / "errors.log").exists()
+
+
+def test_selecting_takes_one_click(root, opened):
+    for name in "bcd":
+        make(root / "Input" / f"{name}.pdf", *LINES, name)
+    (root / "Input" / "e.pdf").write_bytes(b"damaged")
+    window = opened()
+    box, new = window.select_all, window.select_new
+
+    def state():
+        window.show_counts()
+        return box.checkState(), "".join(doc.label[0] for doc in window.model.docs if doc.checked)
+
+    none, some, every = (Qt.CheckState.Unchecked, Qt.CheckState.PartiallyChecked,
+                         Qt.CheckState.Checked)
+    assert state() == (none, "") and box.text() == "0 of 5 selected"
+    box.click()
+    assert box.checkState() == every and state() == (every, "abcd")  # not the damaged one
+    box.click()
+    assert box.checkState() == none and state() == (none, "")
+    window.check(lambda doc: doc.label == "b.pdf")
+    assert state() == (some, "b")
+    box.click()
+    assert state() == (every, "abcd")
+
+    # Only what is in the list, also if other documents were selected before
+    window.shown.keep = None
+    window.doc_list.setCurrentIndex(window.shown.index(-1, 0))
+    window.search.setText("b.pdf")
+    assert state() == (some, "abcd")
+    box.click()
+    assert state() == (every, "b")
+    window.search.clear()
+    assert state() == (some, "b")
+
+    window.model.docs[0].todo = False
+    window.show_counts()
+    assert new.text() == "New and changed (3)" and new.isEnabled()
+    new.click()
+    assert state() == (some, "bcd")
+    for doc in window.model.docs:
+        doc.todo = False
+    window.show_counts()
+    assert new.text() == "New and changed (0)" and not new.isEnabled()

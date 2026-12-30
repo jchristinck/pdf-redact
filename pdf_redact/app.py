@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
     QButtonGroup,
+    QCheckBox,
     QComboBox,
     QCompleter,
     QFileDialog,
@@ -38,6 +39,7 @@ from PySide6.QtWidgets import (
     QPushButton,
     QScrollArea,
     QSplitter,
+    QStyle,
     QTabWidget,
     QToolButton,
     QTreeWidget,
@@ -255,7 +257,7 @@ class Window(QMainWindow):
         QShortcut(QKeySequence.StandardKey.Refresh, self, self.reload)
         # Nothing of this may change while files are being written.
         self.fixed_in_a_run = [self.words_tab, self.general_tab, self.form, self.reload_button,
-                               self.select_button, self.password_button,
+                               self.selection, self.password_button,
                                *self.folder_labels.values()]
         self.show_folders()
         self.reload()
@@ -296,6 +298,7 @@ class Window(QMainWindow):
         self.group.currentIndexChanged.connect(self.filter_documents)
         layout.addWidget(self.search)
         layout.addWidget(self.group)
+        layout.addWidget(self.build_selection())
 
         self.doc_list = QListView(uniformItemSizes=True)
         self.doc_list.setModel(self.shown)
@@ -306,18 +309,6 @@ class Window(QMainWindow):
         self.doc_list.doubleClicked.connect(self.double_clicked)
         layout.addWidget(self.doc_list, 1)
 
-        row = QHBoxLayout()
-        self.select_button = QPushButton("Select")
-        menu = QMenu(self.select_button)
-        menu.addAction("New and changed", lambda: self.check(lambda doc: doc.todo))
-        menu.addAction("All in the list", lambda: self.check_all(True))
-        menu.addAction("None", lambda: self.check_all(False))
-        self.select_button.setMenu(menu)
-        row.addWidget(self.select_button)
-        self.selected = QLabel()
-        self.selected.setObjectName("hint")
-        row.addWidget(self.selected, 1)
-        layout.addLayout(row)
         self.progress = QProgressBar(textVisible=False, visible=False)
         layout.addWidget(self.progress)
         self.start_button = QPushButton("Redact")
@@ -325,6 +316,23 @@ class Window(QMainWindow):
         self.start_button.clicked.connect(self.start)
         layout.addWidget(self.start_button)
         return box
+
+    def build_selection(self) -> QWidget:
+        self.selection = QWidget()
+        row = QHBoxLayout(self.selection)
+        self.select_all = QCheckBox(tristate=True)
+        self.select_all.setToolTip("Select all documents in the list, or none")
+        self.select_all.clicked.connect(self.toggle_all)
+        # In line with the check marks of the documents
+        size = self.select_all.style().pixelMetric(QStyle.PixelMetric.PM_IndicatorWidth)
+        row.setContentsMargins((DocDelegate.LEFT - size) // 2 - 2, 0, 0, 0)
+        row.addWidget(self.select_all, 1)
+        self.select_new = QPushButton()
+        self.select_new.setToolTip(
+            "Select only the documents that are new or changed since the last run")
+        self.select_new.clicked.connect(lambda: self.check(lambda doc: doc.todo))
+        row.addWidget(self.select_new)
+        return self.selection
 
     def build_preview(self) -> QWidget:
         box = QWidget()
@@ -577,7 +585,13 @@ class Window(QMainWindow):
         for row, (name, belongs) in enumerate(FILTERS.items()):
             self.group.setItemText(row, f"{name} ({sum(map(belongs, docs))})")
         checked = sum(doc.checked for doc in docs)
-        self.selected.setText(f"{checked} of {len(docs)} selected")
+        self.select_all.setText(f"{checked} of {len(docs)} selected")
+        self.select_all.setCheckState(
+            Qt.CheckState.Unchecked if not checked else
+            Qt.CheckState.Checked if self.all_checked() else Qt.CheckState.PartiallyChecked)
+        new = sum(doc.todo and bool(doc.digest) for doc in self.shown.shown())
+        self.select_new.setText(f"New and changed ({new})")
+        self.select_new.setEnabled(bool(new))
         if not self.pending:
             self.start_button.setText(
                 "Redact" if not checked else f"Redact {checked} document{'s' * (checked > 1)}")
@@ -729,6 +743,15 @@ class Window(QMainWindow):
 
     def check_all(self, state: bool) -> None:
         self.check(lambda doc: state)
+
+    def all_checked(self) -> bool:
+        """Exactly the documents in the list are selected, as far as they can be read."""
+        shown = {doc for doc in self.shown.shown() if doc.digest}
+        return bool(shown) and shown == {doc for doc in self.model.docs if doc.checked}
+
+    def toggle_all(self) -> None:
+        self.check_all(not self.all_checked())
+        self.show_counts()  # at once, because the click has changed the mark by itself
 
     def double_clicked(self, index: QModelIndex) -> None:
         doc = index.data(DOC)
