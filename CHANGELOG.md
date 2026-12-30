@@ -5,6 +5,8 @@ version numbers follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-30
+
 ### Added
 
 - "Mark rows": rows of a table are marked in the preview and then removed from every

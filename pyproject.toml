@@ -1,6 +1,6 @@
 [project]
 name = "pdf-redact"
-version = "0.1.1"
+version = "0.2.0"
 description = "Redacts securities statements and names them by broker, kind, ISIN and date"
 license = "AGPL-3.0-or-later"
 license-files = ["LICENSE"]
